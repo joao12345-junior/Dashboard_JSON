@@ -516,3 +516,65 @@ export function machineSignal(
 	if (!best) return null;
 	return { at: best.at, source: best.source, online: now.getTime() - best.t <= best.limit };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Painel (RustDesk > Painel): números de cada subpágina, calculados aqui para a tela só desenhar.
+// ---------------------------------------------------------------------------------------------
+
+export interface RemoteSummaryInput {
+	/** /sessions?days=7 */
+	sessions: SessionsResponse | null;
+	/** /decisions?days=7 */
+	decisions: DecisionsResponse | null;
+	/** /files?days=7 */
+	files: FilesResponse | null;
+	/** /alarms?days=30 */
+	alarms: RemoteAlarm[] | null;
+	machines: RemoteMachine[] | null;
+}
+
+export interface RemoteSummary {
+	/** null = ainda sem dados daquela fonte (a tela mostra "—", não zero). */
+	sessionsToday: number | null;
+	sessions7d: number | null;
+	/** Abertas agora, sem as "sem encerramento" (aberta há mais de 12 h). */
+	openNow: RemoteSession[];
+	recent: RemoteSession[];
+	wouldBlock7d: number | null;
+	blocked7d: number | null;
+	filesOut7d: number | null;
+	filesIn7d: number | null;
+	bytesOut7d: number | null;
+	alarms30d: number | null;
+	machinesOnline: number | null;
+	machinesTotal: number | null;
+}
+
+export const RECENT_SESSIONS = 5;
+
+/// <summary>
+/// Resumo do Painel. "Hoje" é o dia local do navegador. Máquinas de teste ficam fora da contagem
+/// de máquinas (as outras listas já vêm sem elas da API).
+/// </summary>
+export function remoteSummary(input: RemoteSummaryInput, now: Date): RemoteSummary {
+	const startOfDay = new Date(now);
+	startOfDay.setHours(0, 0, 0, 0);
+	const sessions = input.sessions?.sessions ?? null;
+	const files = input.files?.files ?? null;
+	const machines = input.machines?.filter((m) => !m.is_test) ?? null;
+	const out = files?.filter((f) => f.direction === "out") ?? null;
+	return {
+		sessionsToday: sessions ? sessions.filter((s) => Date.parse(s.started_at) >= startOfDay.getTime()).length : null,
+		sessions7d: input.sessions ? SESSION_STATUSES.reduce((sum, st) => sum + input.sessions!.counts[st], 0) : null,
+		openNow: sessions ? sessions.filter((s) => s.status === "aberta" && !isStaleOpen(s, now)) : [],
+		recent: sessions ? sessions.slice(0, RECENT_SESSIONS) : [],
+		wouldBlock7d: input.decisions ? (input.decisions.counts.BARRARIA ?? 0) : null,
+		blocked7d: input.decisions ? (input.decisions.counts.BARRADO ?? 0) : null,
+		filesOut7d: out ? out.length : null,
+		filesIn7d: files ? files.filter((f) => f.direction === "in").length : null,
+		bytesOut7d: out ? out.reduce((sum, f) => sum + (f.total_bytes ?? 0), 0) : null,
+		alarms30d: input.alarms ? input.alarms.length : null,
+		machinesOnline: machines ? machines.filter((m) => machineSignal(m, now)?.online).length : null,
+		machinesTotal: machines ? machines.length : null,
+	};
+}

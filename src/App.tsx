@@ -59,7 +59,12 @@ export type Page =
 	| "network-clients"
 	| "network-devices"
 	| "network-topology"
-	| "remote-access"
+	| "remote-dashboard"
+	| "remote-sessions"
+	| "remote-decisions"
+	| "remote-files"
+	| "remote-alarms"
+	| "remote-machines"
 	| "settings";
 
 // ── Persistencia da pagina atual ─────────────────────────────────────────────
@@ -87,7 +92,12 @@ const VALID_PAGES: readonly Page[] = [
 	"network-clients",
 	"network-devices",
 	"network-topology",
-	"remote-access",
+	"remote-dashboard",
+	"remote-sessions",
+	"remote-decisions",
+	"remote-files",
+	"remote-alarms",
+	"remote-machines",
 	"settings",
 ];
 
@@ -98,6 +108,8 @@ function isValidPage(value: string | null): value is Page {
 function readStoredPage(): Page {
 	try {
 		const saved = sessionStorage.getItem(PAGE_STORAGE_KEY);
+		// "remote-access" virou a seção RustDesk com subpáginas (08/12/2026).
+		if (saved === "remote-access") return "remote-dashboard";
 		return isValidPage(saved) ? saved : "home";
 	} catch {
 		// sessionStorage indisponivel (aba anonima com storage bloqueado, etc.)
@@ -372,8 +384,18 @@ function AppContent() {
 				return <NetworkClientsPage {...sharedProps} />;
 			case "network-devices":
 				return <NetworkDevicesPage {...sharedProps} />;
-			case "remote-access":
-				return <RemoteAccessPage {...sharedProps} />;
+			case "remote-dashboard":
+				return <RemoteAccessPage {...sharedProps} view="dashboard" />;
+			case "remote-sessions":
+				return <RemoteAccessPage {...sharedProps} view="sessions" />;
+			case "remote-decisions":
+				return <RemoteAccessPage {...sharedProps} view="decisions" />;
+			case "remote-files":
+				return <RemoteAccessPage {...sharedProps} view="files" />;
+			case "remote-alarms":
+				return <RemoteAccessPage {...sharedProps} view="alarms" />;
+			case "remote-machines":
+				return <RemoteAccessPage {...sharedProps} view="machines" />;
 			case "network-topology":
 				return <NetworkTopologyPage {...sharedProps} />;
 			case "settings":

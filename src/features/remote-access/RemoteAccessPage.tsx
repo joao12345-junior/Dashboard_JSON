@@ -1,6 +1,6 @@
 // src/features/remote-access/RemoteAccessPage.tsx
 import React, { useMemo, useState } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, Eye, FileText, MonitorSmartphone, ShieldAlert } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, Eye, FileText, ShieldAlert } from "lucide-react";
 import { PageHeader } from "../../components/PageHeader";
 import { SegmentedControl } from "../../components/SegmentedControl";
 import { ErrorState } from "../../components/Error";
@@ -8,6 +8,7 @@ import type { SharedPageProps } from "../../App";
 import { btnSecondary } from "../../lib/styles/buttonStyles";
 import { plural } from "../../lib/plural";
 import { loadApiConfig } from "../../lib/storage/logPaths";
+import { RemoteDashboard } from "./RemoteDashboard";
 import { authorizedFetch } from "../../hooks/useAuth";
 import { useNetworkPolling } from "../network/hooks/useNetworkPolling";
 import { formatEventTime } from "../network/formatEventTime";
@@ -52,7 +53,6 @@ import {
 	type SessionsResponse,
 } from "./rustdesk";
 
-type Tab = "sessions" | "alarms" | "decisions" | "files" | "machines";
 
 const PERIODS: ReadonlyArray<{ value: string; label: string }> = [
 	{ value: "1", label: "24 h" },
@@ -700,32 +700,35 @@ function MachinesTab({ isMobile }: { isMobile: boolean }) {
 	);
 }
 
+export type RemoteView = "dashboard" | "sessions" | "decisions" | "files" | "alarms" | "machines";
+
+/** Título e subtítulo de cada subpágina (como "Rede — Painel"). */
+const VIEW_META: Record<RemoteView, { title: string; subtitle: string; testToggle: boolean }> = {
+	dashboard: { title: "RustDesk — Painel", subtitle: "Resumo do acesso remoto · clique num número para ver a lista", testToggle: false },
+	sessions: { title: "RustDesk — Sessões", subtitle: "Quem acessou qual máquina, de onde, quando e como entrou", testToggle: true },
+	decisions: { title: "RustDesk — Decisões", subtitle: "O que o hbbs permitiria ou barraria (via Portão Optare)", testToggle: true },
+	files: { title: "RustDesk — Arquivos", subtitle: "Arquivos que saíram ou entraram nas máquinas acessadas", testToggle: true },
+	alarms: { title: "RustDesk — Alarmes", subtitle: "Senha errada repetida (força bruta)", testToggle: true },
+	machines: { title: "RustDesk — Máquinas", subtitle: "Receptor antigo e catálogo do Portão · marcação de teste", testToggle: false },
+};
+
 /// <summary>
-/// "Acesso remoto": auditoria do RustDesk auto-hospedado da Optare. O VPS registra os
-/// avisos das máquinas; o coletor do LogDash (thread no LogDashSyslog) lê por SFTP a
-/// cada 5 min e monta uma linha por conexão. Cinco abas:
-///  - Sessões: quem acessou qual máquina, de onde, quando, quanto tempo e como entrou;
-///  - Alarmes: senha errada repetida (força bruta), o único sinal que o RustDesk avisa;
-///  - Decisões: o que o hbbs (via Portão Optare) permitiria ou barraria; fase 1 = só observação.
-///    A decisão também aparece embaixo da sessão que ela gerou (casamento feito na API);
+/// Seção RustDesk (auditoria do acesso remoto da Optare), organizada como a Rede: uma página por
+/// item da barra lateral. Fontes: o receptor antigo (SFTP do VPS, a cada 5 min) e o Portão Optare
+/// (a cada 1 min). Subpáginas:
+///  - Painel: um número de cada subpágina e as sessões que importam agora (RemoteDashboard.tsx);
+///  - Sessões: quem acessou qual máquina, de onde, quando, quanto tempo e como entrou, com a
+///    decisão do hbbs embaixo (casamento feito na API);
+///  - Decisões: o que o hbbs permitiria ou barraria; fase 1 = só observação;
 ///  - Arquivos: transferências (saiu/entrou, quantos, tamanho, quem), caminhos recolhidos;
+///  - Alarmes: senha errada repetida (força bruta), o único sinal que o RustDesk avisa;
 ///  - Máquinas: sysinfo do receptor antigo + catálogo do Portão, e a marcação de "teste".
 /// As regras de exibição ficam em `rustdesk.ts`.
 /// </summary>
-export function RemoteAccessPage({ isMobile }: SharedPageProps) {
-	const [tab, setTab] = useState<Tab>("sessions");
+export function RemoteAccessPage({ isMobile, onNavigate, view }: SharedPageProps & { view: RemoteView }) {
 	const [includeTest, setIncludeTest] = useState(false);
 	const [reloadKey, setReloadKey] = useState(0);
-	const tabs = useMemo(
-		() => [
-			{ value: "sessions" as Tab, label: "Sessões" },
-			{ value: "alarms" as Tab, label: "Alarmes" },
-			{ value: "decisions" as Tab, label: "Decisões" },
-			{ value: "files" as Tab, label: "Arquivos" },
-			{ value: "machines" as Tab, label: "Máquinas" },
-		],
-		[],
-	);
+	const meta = VIEW_META[view];
 
 	return (
 		<div style={{ display: "flex", flex: 1, minWidth: 0, height: "100vh", overflow: "hidden", backgroundColor: "var(--background)" }}>
@@ -741,39 +744,32 @@ export function RemoteAccessPage({ isMobile }: SharedPageProps) {
 					overflowX: "hidden",
 				}}
 			>
-				<PageHeader
-					title="Acesso remoto"
-					subtitle="RustDesk da Optare · quem acessou qual máquina, de onde e como · atualizado a cada 5 min"
-					spacing="compact"
-					wrap
-				>
+				<PageHeader title={meta.title} subtitle={meta.subtitle} spacing="compact" wrap>
 					<button onClick={() => setReloadKey((k) => k + 1)} style={btnSecondary}>
 						↺ Recarregar
 					</button>
 				</PageHeader>
 
-				<div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", flexShrink: 0 }}>
-					<MonitorSmartphone size={16} aria-hidden="true" style={muted} />
-					<SegmentedControl label="Aba" options={tabs} value={tab} onChange={setTab} />
-					{tab !== "machines" && (
-						<label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, ...muted, cursor: "pointer" }}>
-							<input type="checkbox" checked={includeTest} onChange={(e) => setIncludeTest(e.target.checked)} />
-							Mostrar máquinas de teste
-						</label>
-					)}
-				</div>
+				{meta.testToggle && (
+					<label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, ...muted, cursor: "pointer", alignSelf: "flex-start" }}>
+						<input type="checkbox" checked={includeTest} onChange={(e) => setIncludeTest(e.target.checked)} />
+						Mostrar máquinas de teste
+					</label>
+				)}
 
-				<div key={reloadKey} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-					{tab === "sessions" && <SessionsTab isMobile={isMobile} includeTest={includeTest} />}
-					{tab === "alarms" && <AlarmsTab includeTest={includeTest} />}
-					{tab === "decisions" && <DecisionsTab isMobile={isMobile} includeTest={includeTest} />}
-					{tab === "files" && <FilesTab isMobile={isMobile} includeTest={includeTest} />}
-					{tab === "machines" && <MachinesTab isMobile={isMobile} />}
+				<div key={`${view}-${reloadKey}`} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+					{view === "dashboard" && <RemoteDashboard isMobile={isMobile} onNavigate={onNavigate} />}
+					{view === "sessions" && <SessionsTab isMobile={isMobile} includeTest={includeTest} />}
+					{view === "decisions" && <DecisionsTab isMobile={isMobile} includeTest={includeTest} />}
+					{view === "files" && <FilesTab isMobile={isMobile} includeTest={includeTest} />}
+					{view === "alarms" && <AlarmsTab includeTest={includeTest} />}
+					{view === "machines" && <MachinesTab isMobile={isMobile} />}
 				</div>
 
 				<p style={{ margin: 0, fontSize: 11, ...muted }}>
-					{plural(1, "registro", "registros").replace("1 registro", "Os registros")} contêm IPs e nomes de pessoas e ficam 365 dias no LogDash. Senha
-					errada isolada não gera aviso no RustDesk: "Tentativa" é conexão pedida que não entrou; "Bloqueada" é repetição de senha errada.
+					Os registros contêm IPs e nomes de pessoas e ficam 365 dias no LogDash.
+					{view === "sessions" &&
+						' Senha errada isolada não gera aviso no RustDesk: "Tentativa" é conexão pedida que não entrou; "Bloqueada" é repetição de senha errada.'}
 				</p>
 			</main>
 		</div>

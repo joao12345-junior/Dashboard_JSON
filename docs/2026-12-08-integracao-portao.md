@@ -142,6 +142,11 @@ Tela: aba **Arquivos** em Acesso remoto > RustDesk. Por aviso: Quando · Máquin
 - **Aviso de arquivo no Portão**: o parser deles lê `ip` no nível de cima, então a coluna `ip` desses avisos fica vazia no feed até corrigirem. O `corpo` vem inteiro: o LogDash deve ler `ip`/`name` de dentro de `info`.
 - **Relé e rede local**: sem casos reais; nos 6 pares medidos o IP visto pela máquina de destino bateu com o IP público de origem.
 
+## Organização da seção RustDesk (08/12, fim da tarde)
+A antiga página "Acesso remoto > RustDesk" com abas internas virou uma **seção na barra lateral, como a Rede**: **RustDesk > Painel, Sessões, Decisões, Arquivos, Alarmes, Máquinas**, uma página para cada (`remote-dashboard`, `remote-sessions`, `remote-decisions`, `remote-files`, `remote-alarms`, `remote-machines` em `App.tsx`). Quem estava na página antiga ("remote-access" guardado na aba) cai no Painel.
+- **Painel** (`RemoteDashboard.tsx`): cinco números clicáveis (sessões hoje, "seria barrado" em 7 dias com o aviso de observação, arquivos que saíram em 7 dias, alarmes em 30 dias, máquinas online) e duas listas (abertas agora, últimas sessões). As contas ficam em `remoteSummary` (`rustdesk.ts`, testado): sem dados de uma fonte o número mostra "—", não zero; máquina de teste fica fora; aberta há mais de 12 h não conta como "aberta agora". O Painel faz 5 consultas a cada 30 s (uma por subpágina).
+- `RemoteAccessPage` virou a "casca" comum (título por subpágina, Recarregar, "Mostrar máquinas de teste" onde faz sentido); as listas continuam as mesmas.
+
 ## Arquivos
 - `api/migrations/023_portao_integration.sql`: tabela `integration_cursors`; coluna `app_logs.source_key` + índice único.
 - `api/migrations/024_rustdesk_decisions.sql`: tabela `rustdesk_decisions` (decisões do hbbs).
@@ -157,7 +162,7 @@ Tela: aba **Arquivos** em Acesso remoto > RustDesk. Por aviso: Quando · Máquin
 - `api/rustdesk_files.py` (regra pura do aviso de arquivo) e `api/test_rustdesk_files.py`.
 - `api/rustdesk_matching.py` (regra pura decisão × sessão) e `api/test_rustdesk_matching.py` (tempos reais do Portão).
 - `api/rustdesk_queries.py` (`list_decisions`, `parse_verdict`, `cleanup` com decisões, par decisão × sessão nas duas listas, contagem dos chips sem o próprio filtro), `api/routes/rustdesk.py` (`/api/rustdesk/decisions`), `api/test_rustdesk_queries.py`.
-- `src/features/remote-access/` (`rustdesk.ts`, `rustdesk.test.ts`, `RemoteAccessPage.tsx`): aba Decisões.
+- `src/features/remote-access/` (`rustdesk.ts`, `rustdesk.test.ts`, `RemoteAccessPage.tsx`, `RemoteDashboard.tsx`), `src/App.tsx` e `src/components/Sidebar.tsx`: seção RustDesk com subpáginas.
 - Logs e avisos do Portão **não** mudaram o frontend: aparecem na lista de Logs Gerais e nas abas já existentes.
 
 ## Configuração (`api/.env` do 201)
@@ -223,5 +228,5 @@ Enquanto o Portão não tiver SO, versão e online/offline, o receptor antigo se
 
 ## Verificação
 - Python (`api/`): `python -m unittest discover -s collector -t . -p "test_*.py"` = 157 testes OK; `python -m unittest test_rustdesk_queries test_rustdesk_matching test_rustdesk_files` = 37 OK. Os testes de rota do Flask não rodam nesta máquina (sem Flask instalado).
-- Frontend: `vitest` 129 testes OK, `tsc -b` e `eslint src/features/remote-access` sem erros.
+- Frontend: `vitest` 131 testes OK, `tsc -b` e `eslint` (remote-access, Sidebar, App) sem erros.
 - **Não testado** contra o banco real, contra o Portão real nem no navegador.

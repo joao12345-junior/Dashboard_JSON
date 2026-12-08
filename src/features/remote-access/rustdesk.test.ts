@@ -10,6 +10,9 @@ import {
 	formatBytes,
 	machineDisplayName,
 	machineSignal,
+	remoteSummary,
+	type RemoteFileTransfer,
+	type RemoteMachine,
 	machineKindLabel,
 	portaoSummary,
 	DECISIONS_NOTICE,
@@ -306,5 +309,60 @@ describe("sinal da máquina: receptor antigo e contato do Portão", () => {
 	it("nenhuma fonte ou data inválida", () => {
 		expect(machineSignal({ last_sysinfo_at: null, portao_last_contact_at: undefined }, now)).toBeNull();
 		expect(machineSignal({ last_sysinfo_at: "x", portao_last_contact_at: null }, now)).toBeNull();
+	});
+});
+
+describe("resumo do Painel", () => {
+	const now = new Date("2026-12-08T20:00:00Z");
+	const sessions = {
+		days: 7,
+		sessions: [
+			session({ started_at: "2026-12-08T19:50:00Z", status: "aberta", ended_at: null }),
+			session({ started_at: "2026-12-08T18:00:00Z" }),
+			session({ started_at: "2026-12-05T10:00:00Z", status: "aberta", ended_at: null }), // sem encerramento
+		],
+		counts: { concluida: 1, aberta: 2, bloqueada: 0, tentativa: 0 },
+		truncated: false,
+	};
+	const file = (direction: "out" | "in", total_bytes: number): RemoteFileTransfer => ({
+		received_at: "2026-12-08T12:00:00Z", machine_id: "1", machine_name: null, machine_is_test: false, conn_id: 1,
+		direction, count: 1, total_bytes, peer_id: null, peer_name: null, peer_ip: null, items: [],
+	});
+	const machine = (over: Partial<RemoteMachine>): RemoteMachine => ({
+		machine_id: "1", hostname: null, username: null, last_username: null, os: null, version: null, memory: null,
+		source_ip: null, is_test: false, first_seen_at: null, last_sysinfo_at: null, sessions_30d: 0, blocked_30d: 0,
+		last_session_at: null, ...over,
+	});
+
+	it("conta cada fonte e separa abertas de verdade", () => {
+		const r = remoteSummary(
+			{
+				sessions,
+				decisions: { days: 7, decisions: [], counts: { BARRARIA: 64 }, truncated: false },
+				files: { days: 7, files: [file("out", 100), file("out", 50), file("in", 10)], truncated: false },
+				alarms: [],
+				machines: [
+					machine({ machine_id: "a", portao_last_contact_at: "2026-12-08T19:59:00Z" }),
+					machine({ machine_id: "b", last_sysinfo_at: "2026-12-08T10:00:00Z" }),
+					machine({ machine_id: "t", is_test: true, portao_last_contact_at: "2026-12-08T19:59:00Z" }),
+				],
+			},
+			now,
+		);
+		expect(r.sessions7d).toBe(3);
+		expect(r.openNow).toHaveLength(1);
+		expect(r.recent).toHaveLength(3);
+		expect([r.wouldBlock7d, r.blocked7d]).toEqual([64, 0]);
+		expect([r.filesOut7d, r.filesIn7d, r.bytesOut7d]).toEqual([2, 1, 150]);
+		expect(r.alarms30d).toBe(0);
+		expect([r.machinesOnline, r.machinesTotal]).toEqual([1, 2]);
+	});
+
+	it("sem dados é null, não zero", () => {
+		const r = remoteSummary({ sessions: null, decisions: null, files: null, alarms: null, machines: null }, now);
+		expect([r.sessionsToday, r.sessions7d, r.wouldBlock7d, r.filesOut7d, r.alarms30d, r.machinesTotal]).toEqual([
+			null, null, null, null, null, null,
+		]);
+		expect(r.openNow).toEqual([]);
 	});
 });
