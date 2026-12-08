@@ -230,6 +230,13 @@ def main() -> int:
         start_rustdesk(stop)
     except Exception:
         logger.exception("Nao foi possivel iniciar a auditoria do RustDesk")
+    # Integracao com o Portao Optare (logs + avisos de acesso): tambem extra e isolada.
+    try:
+        from .portao_sync import start_from_env as start_portao
+
+        start_portao(stop)
+    except Exception:
+        logger.exception("Nao foi possivel iniciar a integracao com o Portao")
     logger.info("Escutando UDP %s:%d (origens permitidas: %s)", host, port, ", ".join(allowed))
     last_stats = time.monotonic()
     try:

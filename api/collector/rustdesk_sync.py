@@ -37,6 +37,9 @@ DEFAULT_INTERVAL_MINUTES = 5
 MIN_INTERVAL_MINUTES = 2
 #: Sessoes refeitas a cada ciclo. Uma sessao aberta ha mais que isso fica como esta.
 SESSION_WINDOW_DAYS = 7
+#: Duas threads (SFTP do RustDesk e API do Portao) refazem as sessoes a partir da mesma
+#: tabela bruta; o lock evita que o DELETE+INSERT de uma atropele o da outra.
+SESSION_REBUILD_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,8 +84,9 @@ class RustDeskAuditJob:
         try:
             now = self._now()
             since = now - timedelta(days=SESSION_WINDOW_DAYS)
-            rebuilt = build_sessions(self._sink.load_events(since), now)
-            self._sink.replace_sessions(since, rebuilt)
+            with SESSION_REBUILD_LOCK:
+                rebuilt = build_sessions(self._sink.load_events(since), now)
+                self._sink.replace_sessions(since, rebuilt)
             sessions = len(rebuilt)
         except Exception as e:
             # Os avisos ja estao gravados: so as sessoes ficam para o proximo ciclo.

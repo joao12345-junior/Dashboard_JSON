@@ -3,6 +3,7 @@
 Regra de trabalho (definida em 2026-11-19): **toda mudança no LogDash gera um registro nesta pasta**, um arquivo por mudança, no padrão `AAAA-MM-DD-assunto.md` (contexto/motivo, o que mudou, arquivos alterados, como testar, pendências). Mudanças em arquivos ignorados pelo git (`*.ps1`, `.env`, `certs/`) devem dizer que precisam ser copiadas manualmente para o servidor 201.
 
 ## Índice (mais recente primeiro)
+- [2026-12-08 — Integração Portão Optare](2026-12-08-integracao-portao.md) — logs do Portão nos Logs Gerais (`app_logs`, programa "Portão") e avisos de acesso no pipeline do RustDesk; adapters `PortaoApi`/`PortaoLogSink`, cursor transacional, migração 023; exige `PORTAO_API_KEY` no `.env` do 201; limites conhecidos (nunca rodou contra o Portão real).
 - [2026-11-27 — Auditoria do RustDesk](2026-11-27-auditoria-rustdesk.md) — página Acesso remoto: sessões, alarmes e máquinas lidos do VPS por SFTP (thread no LogDashSyslog, 5 min); migração 022; retenção 365 dias; exige `.env` + known_hosts no 201.
 - [2026-11-24 — CPU e memória dos dispositivos](2026-11-24-cpu-memoria-dispositivos.md) — migração 020, histórico por minuto sem chamada nova ao UCG, gráfico no Painel; investigação do aumento das 14:55 (tela do UniFi aberta sobe a CPU); perda de pacotes achada no `aggregated-dashboard`.
 - [2026-11-24 — Principais aplicativos](2026-11-24-principais-aplicativos.md) — ranking DPI do UniFi (1 h / 24 h) com nomes do catálogo (`(categoria << 16) | app`); migração 019, poller a cada 5 min, cartão no Painel.
