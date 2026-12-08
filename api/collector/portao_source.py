@@ -20,6 +20,9 @@ from typing import Any, Mapping, Optional, Protocol
 
 LOGS_ROUTE = "logs"
 AVISOS_ROUTE = "avisos"
+DECISIONS_ROUTE = "decisoes"
+#: Retrato completo, sem cursor (`geradoEm` + lista).
+MACHINES_ROUTE = "maquinas"
 API_PREFIX = "/api/integracao/v1"
 #: O Portao aceita de 1 a 1000 (padrao 500).
 PAGE_LIMIT = 500
@@ -38,8 +41,26 @@ class Page:
     has_more: bool
 
 
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """Retrato completo de uma rota sem cursor (hoje so /maquinas)."""
+
+    items: list[Mapping[str, Any]]
+    #: `geradoEm` como veio (o mapeador converte).
+    generated_at: Optional[str]
+
+
 class PortaoApi(Protocol):
     def fetch(self, route: str, after: int, limit: int = PAGE_LIMIT) -> Page: ...
+
+
+class PortaoSnapshotApi(Protocol):
+    """
+    Porta separada para o retrato (Interface Segregation, o "I" do SOLID): quem so pagina
+    com cursor nao precisa conhecer `fetch_snapshot`, e vice-versa.
+    """
+
+    def fetch_snapshot(self, route: str) -> Snapshot: ...
 
 
 def parse_page(route: str, payload: Any, after: int) -> Page:
@@ -65,6 +86,19 @@ def parse_page(route: str, payload: Any, after: int) -> Page:
                 has_more=bool(payload.get("maisDisponivel")))
 
 
+def parse_snapshot(route: str, payload: Any) -> Snapshot:
+    if not isinstance(payload, Mapping):
+        raise PortaoError(f"resposta de /{route} nao e um objeto JSON")
+    items = payload.get(route)
+    if not isinstance(items, list):
+        raise PortaoError(f"resposta de /{route} sem a lista esperada (chaves: {sorted(payload.keys())})")
+    generated = payload.get("geradoEm")
+    return Snapshot(
+        items=[i for i in items if isinstance(i, Mapping)],
+        generated_at=generated if isinstance(generated, str) else None,
+    )
+
+
 class HttpPortaoApi:
     """Adaptador HTTPS. `session` e injetavel para teste."""
 
@@ -81,12 +115,12 @@ class HttpPortaoApi:
             self._session = requests.Session()
         return self._session
 
-    def fetch(self, route: str, after: int, limit: int = PAGE_LIMIT) -> Page:
+    def _get_json(self, route: str, params: Optional[dict[str, Any]] = None) -> Any:
         url = f"{self._base}{API_PREFIX}/{route}"
         try:
             response = self._http().get(
                 url,
-                params={"apos": after, "limite": limit},
+                params=params,
                 headers={"X-Api-Key": self._key, "Accept": "application/json"},
                 timeout=self._timeout,
             )
@@ -100,7 +134,12 @@ class HttpPortaoApi:
         if response.status_code != 200:
             raise PortaoError(f"/{route}: HTTP {response.status_code}")
         try:
-            payload = response.json()
+            return response.json()
         except ValueError:
             raise PortaoError(f"/{route}: resposta nao e JSON") from None
-        return parse_page(route, payload, after)
+
+    def fetch(self, route: str, after: int, limit: int = PAGE_LIMIT) -> Page:
+        return parse_page(route, self._get_json(route, {"apos": after, "limite": limit}), after)
+
+    def fetch_snapshot(self, route: str) -> Snapshot:
+        return parse_snapshot(route, self._get_json(route))

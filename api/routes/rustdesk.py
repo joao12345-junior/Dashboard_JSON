@@ -1,6 +1,6 @@
 # routes/rustdesk.py
 """
-Auditoria do RustDesk (acesso remoto): sessoes, alarmes e maquinas.
+Auditoria do RustDesk (acesso remoto): sessoes, alarmes, decisoes do hbbs, arquivos e maquinas.
 Todo o SQL esta em rustdesk_queries.py (Repository); aqui so' HTTP.
 Os dados tem IPs e nomes de pessoas: todas as rotas exigem login.
 """
@@ -59,6 +59,42 @@ def get_alarms():
         return jsonify({"error": str(e)}), 400
     include_test = queries.parse_flag(request.args.get("include_test"))
     return _read(lambda cur: {"alarms": queries.list_alarms(cur, days=days, include_test=include_test)}, "os alarmes")
+
+
+@rustdesk_bp.route("/api/rustdesk/decisions", methods=["GET"])
+@require_auth
+def get_decisions():
+    """?days=7 (1-365) &verdict=PERMITIDO|BARRARIA|BARRADO &machine=<id> &include_test=1"""
+    try:
+        days = queries.parse_days(request.args.get("days"))
+        verdict = queries.parse_verdict(request.args.get("verdict"))
+    except queries.InvalidParameter as e:
+        return jsonify({"error": str(e)}), 400
+    machine = (request.args.get("machine") or "").strip()[:32] or None
+    include_test = queries.parse_flag(request.args.get("include_test"))
+    return _read(
+        lambda cur: {
+            "days": days,
+            **queries.list_decisions(cur, days=days, verdict=verdict, machine_id=machine, include_test=include_test),
+        },
+        "as decisões",
+    )
+
+
+@rustdesk_bp.route("/api/rustdesk/files", methods=["GET"])
+@require_auth
+def get_files():
+    """?days=7 (1-365) &machine=<id> &include_test=1 -- transferencias de arquivo (caminhos sensiveis)."""
+    try:
+        days = queries.parse_days(request.args.get("days"))
+    except queries.InvalidParameter as e:
+        return jsonify({"error": str(e)}), 400
+    machine = (request.args.get("machine") or "").strip()[:32] or None
+    include_test = queries.parse_flag(request.args.get("include_test"))
+    return _read(
+        lambda cur: {"days": days, **queries.list_files(cur, days=days, machine_id=machine, include_test=include_test)},
+        "os arquivos",
+    )
 
 
 @rustdesk_bp.route("/api/rustdesk/machines", methods=["GET"])

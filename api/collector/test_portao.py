@@ -3,9 +3,11 @@
 import unittest
 from datetime import datetime, timezone
 
-from .portao_mapper import AVISOS_SOURCE, LOG_SOURCE, map_aviso, map_log, parse_utc
-from .portao_source import HttpPortaoApi, Page, PortaoError, parse_page
-from .portao_sync import MAX_PAGES, PortaoAvisosJob, PortaoLogsJob, read_interval_seconds
+from .portao_mapper import AVISOS_SOURCE, DECISIONS_SOURCE, LOG_SOURCE, map_aviso, map_decision, map_log, map_machine, parse_utc, split_origin_ip
+from .portao_source import HttpPortaoApi, Page, PortaoError, Snapshot, parse_page, parse_snapshot
+from datetime import timedelta
+
+from .portao_sync import MAX_PAGES, PortaoAvisosJob, PortaoDecisionsJob, PortaoLogsJob, PortaoMachinesJob, read_interval_seconds
 from .rustdesk_audit import build_sessions
 from .rustdesk_source import FileState
 
@@ -115,6 +117,40 @@ class MapAvisoTest(unittest.TestCase):
     def test_hash_estavel_e_distinto_por_id(self):
         self.assertEqual(map_aviso(OPEN).line_hash, map_aviso(dict(OPEN)).line_hash)
         self.assertNotEqual(map_aviso(OPEN).line_hash, map_aviso({**OPEN, "id": 99}).line_hash)
+
+
+class AmostrasReaisTest(unittest.TestCase):
+    """Corpos reais enviados pelo chat do Portao (08/12/2026), com session_id acima de 2^63."""
+
+    def test_conexao_real_vira_sessao_concluida(self):
+        items = [
+            aviso(21, "conn_open", {"id": "6146190", "ip": "187.39.119.215", "uuid": "YQ==", "nonce": "n1",
+                                    "action": "new", "conn_id": 1968, "session_id": 0},
+                  when="2026-12-08T17:00:00Z", maquinaId="6146190"),
+            aviso(22, "conn_auth", {"id": "6146190", "peer": ["118497225", "Diego"], "type": 0, "uuid": "YQ==",
+                                    "nonce": "n2", "conn_id": 1968, "session_id": 13746200081681036215,
+                                    "primary_auth": 3},
+                  when="2026-12-08T17:00:05Z", maquinaId="6146190", quemId="118497225", quemNome="Diego"),
+            aviso(23, "conn_close", {"id": "6146190", "uuid": "YQ==", "nonce": "n3", "action": "close",
+                                     "conn_id": 1968, "session_id": 13746200081681036215},
+                  when="2026-12-08T17:30:00Z", maquinaId="6146190"),
+        ]
+        events = [map_aviso(i) for i in items]
+        self.assertTrue(all(events))
+        # nonces diferentes em open/auth/close: a ligacao e por maquina + conn_id, nao pelo nonce
+        auth = events[1]
+        self.assertEqual((auth.peer_id, auth.peer_name, auth.primary_auth), ("118497225", "Diego", 3))
+        self.assertEqual(auth.session_id, 13746200081681036215)  # > 2^63, cabe no numeric(20)
+        sessions = build_sessions(events, NOW)
+        self.assertEqual(len(sessions), 1)
+        self.assertEqual((sessions[0].machine_id, sessions[0].peer_name, sessions[0].status),
+                         ("6146190", "Diego", "concluida"))
+
+    def test_session_id_fora_do_numeric_vira_none_em_vez_de_travar_o_cursor(self):
+        huge = aviso(30, "conn_auth", {"id": "1", "conn_id": 5, "peer": ["2", "x"], "session_id": 10**25})
+        event = map_aviso(huge)
+        self.assertIsNotNone(event)
+        self.assertIsNone(event.session_id)
 
 
 class FakeResponse:
@@ -325,6 +361,226 @@ class AvisosJobTest(unittest.TestCase):
         r = PortaoAvisosJob(FakeApi(error=PortaoError("/avisos: chave recusada (401)")), MemoryRustDeskSink()).run_once()
         self.assertFalse(r.ok)
         self.assertIn("401", r.error)
+
+
+def decision(item_id, verdict="BARRARIA", **extra):
+    base = {"id": item_id, "quando": "2026-12-08T17:50:12.5Z", "veredito": verdict, "bloqueado": verdict == "BARRADO",
+            "tipo": "punch", "maquinaId": "6146190", "maquina": "opt004", "origem": "187.39.119.215:51234",
+            "pessoa": None, "motivo": "sem permissao para a maquina"}
+    base.update(extra)
+    return base
+
+
+class MapDecisionTest(unittest.TestCase):
+    def test_barraria_deixa_passar(self):
+        d = map_decision(decision(1))
+        self.assertEqual((d.verdict, d.blocked, d.kind), ("BARRARIA", False, "punch"))
+        self.assertEqual((d.machine_id, d.machine_name), ("6146190", "opt004"))
+        self.assertEqual((d.origin, d.origin_ip), ("187.39.119.215:51234", "187.39.119.215"))
+        self.assertEqual(d.reason, "sem permissao para a maquina")
+        self.assertIsNone(d.person)
+
+    def test_so_barrado_e_bloqueio(self):
+        self.assertTrue(map_decision(decision(2, "BARRADO")).blocked)
+        # `bloqueado` verdadeiro num veredito que nao e BARRADO ainda vem como o Portao mandou:
+        # quem decide o que exibir e o veredito (o front nao olha `blocked` sozinho).
+        self.assertEqual(map_decision(decision(3, "permitido")).verdict, "PERMITIDO")
+
+    def test_veredito_desconhecido_nao_e_descartado(self):
+        self.assertEqual(map_decision(decision(4, "Novo")).verdict, "NOVO")
+
+    def test_sem_nome_catalogado_usa_o_id(self):
+        d = map_decision(decision(5, maquina=None))
+        self.assertEqual(d.machine_name, "6146190")
+
+    def test_tipo_em_minusculas_e_pessoa(self):
+        d = map_decision(decision(6, tipo="RELAY", pessoa="Diego"))
+        self.assertEqual((d.kind, d.person), ("relay", "Diego"))
+
+    def test_motivo_longo_e_cortado(self):
+        self.assertEqual(len(map_decision(decision(7, motivo="x" * 900)).reason), 500)
+
+    def test_invalidos(self):
+        self.assertIsNone(map_decision(decision(8, quando="ontem")))
+        self.assertIsNone(map_decision({**decision(9), "id": None}))
+        self.assertIsNone(map_decision(decision(10, veredito=None)))
+
+    def test_origem_sem_porta_ou_ipv6(self):
+        self.assertEqual(split_origin_ip("1.2.3.4"), "1.2.3.4")
+        self.assertEqual(split_origin_ip("[2001:db8::1]:443"), "2001:db8::1")
+        self.assertEqual(split_origin_ip("2001:db8::1"), "2001:db8::1")
+        self.assertIsNone(split_origin_ip(None))
+        self.assertIsNone(split_origin_ip(""))
+
+
+class MemoryDecisionSink:
+    def __init__(self, cursor=0):
+        self.cursor, self.rows, self.fail = cursor, {}, False
+
+    def load_cursor(self, source):
+        return self.cursor
+
+    def save_decisions(self, decisions, source, cursor):
+        if self.fail:
+            raise RuntimeError("banco fora")
+        new = [d for d in decisions if d.portao_id not in self.rows]
+        for d in new:
+            self.rows[d.portao_id] = d
+        self.cursor = max(self.cursor, cursor)
+        return len(new)
+
+    def close(self):
+        pass
+
+
+class DecisionsJobTest(unittest.TestCase):
+    def test_grava_e_avanca_o_cursor(self):
+        sink = MemoryDecisionSink()
+        api = FakeApi([Page([decision(1), decision(2, "PERMITIDO", tipo="relay")], 2, False)])
+        r = PortaoDecisionsJob(api, sink).run_once()
+        self.assertTrue(r.ok)
+        self.assertEqual((r.route, r.fetched, r.inserted, sink.cursor), ("decisoes", 2, 2, 2))
+        self.assertEqual(api.calls, [("decisoes", 0)])
+
+    def test_historico_em_varias_paginas(self):
+        sink = MemoryDecisionSink()
+        api = FakeApi([Page([decision(1)], 1, True), Page([decision(2)], 2, False)])
+        r = PortaoDecisionsJob(api, sink).run_once()
+        self.assertEqual((api.calls, r.inserted, sink.cursor), ([("decisoes", 0), ("decisoes", 1)], 2, 2))
+
+    def test_nao_duplica_ao_reler(self):
+        sink = MemoryDecisionSink(cursor=1)
+        api = FakeApi([Page([decision(1), decision(2)], 2, False)])
+        r = PortaoDecisionsJob(api, sink).run_once()
+        self.assertEqual((api.calls[0], r.inserted), (("decisoes", 1), 2))
+        sink.cursor = 0
+        api2 = FakeApi([Page([decision(1), decision(2)], 2, False)])
+        self.assertEqual(PortaoDecisionsJob(api2, sink).run_once().inserted, 0)
+
+    def test_item_invalido_nao_trava(self):
+        sink = MemoryDecisionSink()
+        r = PortaoDecisionsJob(FakeApi([Page([decision(1), decision(2, quando="x")], 2, False)]), sink).run_once()
+        self.assertEqual((r.ok, r.inserted, r.skipped, sink.cursor), (True, 1, 1, 2))
+
+    def test_portao_e_banco_fora_nao_perdem_o_cursor(self):
+        sink = MemoryDecisionSink(cursor=4)
+        self.assertFalse(PortaoDecisionsJob(FakeApi(error=PortaoError("/decisoes: HTTP 503")), sink).run_once().ok)
+        sink.fail = True
+        r = PortaoDecisionsJob(FakeApi([Page([decision(5)], 5, False)]), sink).run_once()
+        self.assertFalse(r.ok)
+        self.assertEqual(sink.cursor, 4)
+
+
+MACHINE_ITEM = {
+    "maquinaId": "6146190", "tipo": "catalogada", "nome": "opt004", "computador": "OPT004",
+    "usuarioWindows": "fulano", "ip": "186.216.246.90", "primeiraVezEm": "2026-12-07T12:00:00Z",
+    "relatoEm": "2026-12-08T15:00:00Z", "disciplinas": ["Hidro"], "conexoesAbertas": 0, "pessoa": None,
+    "ultimoContatoEm": "2026-12-08T19:47:30Z", "sistemaOperacional": "windows / Windows 11 Pro - 11 (26300)",
+    "versaoRustDesk": "1.5.3", "memoria": "31.75GB", "cpu": "12th Gen Intel(R) Core(TM) i7-12700K, 3.61GHz, 12/20 cores",
+}
+
+
+class MapMachineTest(unittest.TestCase):
+    def test_campos_do_contrato(self):
+        m = map_machine(MACHINE_ITEM)
+        self.assertEqual((m.machine_id, m.kind, m.name, m.computer, m.windows_user), ("6146190", "catalogada", "opt004", "OPT004", "fulano"))
+        self.assertEqual(m.disciplines, ("Hidro",))
+        self.assertEqual(m.reported_at, datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc))
+        self.assertIsNone(m.person)
+        self.assertEqual(m.last_contact_at, datetime(2026, 12, 8, 19, 47, 30, tzinfo=timezone.utc))
+        self.assertEqual((m.os, m.version, m.memory), ("windows / Windows 11 Pro - 11 (26300)", "1.5.3", "31.75GB"))
+        self.assertIn(",", m.cpu)  # texto inteiro, com virgula
+
+    def test_campos_novos_ausentes_viram_none(self):
+        old = {k: v for k, v in MACHINE_ITEM.items() if k not in ("ultimoContatoEm", "sistemaOperacional", "versaoRustDesk", "memoria", "cpu")}
+        m = map_machine(old)
+        self.assertEqual((m.last_contact_at, m.os, m.version, m.memory, m.cpu), (None, None, None, None, None))
+
+    def test_coringa_e_so_texto(self):
+        # "Coringa" (opt015) nao vira "reserva": o mapeador so guarda o texto.
+        self.assertEqual(map_machine({**MACHINE_ITEM, "disciplinas": ["Coringa"]}).disciplines, ("Coringa",))
+
+    def test_valores_estranhos(self):
+        m = map_machine({**MACHINE_ITEM, "tipo": "Vista", "disciplinas": None, "conexoesAbertas": -3, "relatoEm": "x"})
+        self.assertEqual((m.kind, m.disciplines, m.open_connections, m.reported_at), ("vista", (), 0, None))
+        self.assertIsNone(map_machine({**MACHINE_ITEM, "maquinaId": ""}))
+
+
+class SnapshotTest(unittest.TestCase):
+    def test_parse(self):
+        snap = parse_snapshot("maquinas", {"geradoEm": "2026-12-08T19:00:00Z", "maquinas": [MACHINE_ITEM, "lixo"]})
+        self.assertEqual((len(snap.items), snap.generated_at), (1, "2026-12-08T19:00:00Z"))
+        with self.assertRaises(PortaoError):
+            parse_snapshot("maquinas", {"itens": []})
+
+    def test_http_sem_cursor(self):
+        session = FakeSession(FakeResponse(payload={"geradoEm": None, "maquinas": [MACHINE_ITEM]}))
+        snap = HttpPortaoApi("https://p", "segredo", session=session).fetch_snapshot("maquinas")
+        url, params, headers, _ = session.calls[0]
+        self.assertEqual((url, params, headers["X-Api-Key"]), ("https://p/api/integracao/v1/maquinas", None, "segredo"))
+        self.assertEqual(len(snap.items), 1)
+
+
+class FakeSnapshotApi:
+    def __init__(self, snapshot=None, error=None):
+        self.snapshot, self.error, self.calls = snapshot, error, 0
+
+    def fetch_snapshot(self, route):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return self.snapshot
+
+
+class MemoryMachineSink:
+    def __init__(self):
+        self.machines, self.snapshot_at = {"velha": object()}, None
+
+    def replace_machines(self, machines, snapshot_at):
+        self.machines = {m.machine_id: m for m in machines}
+        self.snapshot_at = snapshot_at
+        return len(self.machines)
+
+    def close(self):
+        pass
+
+
+class MachinesJobTest(unittest.TestCase):
+    def test_substitui_o_retrato_e_usa_gerado_em(self):
+        sink = MemoryMachineSink()
+        api = FakeSnapshotApi(Snapshot([MACHINE_ITEM], "2026-12-08T19:00:00Z"))
+        r = PortaoMachinesJob(api, sink, now=lambda: NOW).run_once()
+        self.assertTrue(r.ok)
+        self.assertEqual((r.fetched, r.inserted), (1, 1))
+        self.assertEqual(list(sink.machines), ["6146190"])
+        self.assertEqual(sink.snapshot_at, datetime(2026, 12, 8, 19, 0, tzinfo=timezone.utc))
+
+    def test_le_em_todo_ciclo_de_1_min_mas_nao_em_rajada(self):
+        clock = [NOW]
+        api = FakeSnapshotApi(Snapshot([MACHINE_ITEM], None))
+        job = PortaoMachinesJob(api, MemoryMachineSink(), now=lambda: clock[0])
+        job.run_once()
+        clock[0] = NOW + timedelta(seconds=30)
+        self.assertTrue(job.run_once().ok)
+        self.assertEqual(api.calls, 1)
+        clock[0] = NOW + timedelta(seconds=58)  # ciclo de 60 s um pouco adiantado
+        job.run_once()
+        self.assertEqual(api.calls, 2)
+
+    def test_retrato_vazio_nao_apaga(self):
+        sink = MemoryMachineSink()
+        r = PortaoMachinesJob(FakeSnapshotApi(Snapshot([], None)), sink, now=lambda: NOW).run_once()
+        self.assertFalse(r.ok)
+        self.assertIn("velha", sink.machines)
+
+    def test_falha_tenta_de_novo_no_proximo_ciclo(self):
+        api = FakeSnapshotApi(error=PortaoError("/maquinas: HTTP 503"))
+        job = PortaoMachinesJob(api, MemoryMachineSink(), now=lambda: NOW)
+        self.assertFalse(job.run_once().ok)
+        api.error = None
+        api.snapshot = Snapshot([MACHINE_ITEM], None)
+        self.assertTrue(job.run_once().ok)  # sem esperar 5 min: a anterior falhou
+        self.assertEqual(api.calls, 2)
 
 
 class ConfigTest(unittest.TestCase):

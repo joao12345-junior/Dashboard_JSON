@@ -1,6 +1,6 @@
 // src/features/remote-access/RemoteAccessPage.tsx
 import React, { useMemo, useState } from "react";
-import { MonitorSmartphone, ShieldAlert } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, Eye, FileText, MonitorSmartphone, ShieldAlert } from "lucide-react";
 import { PageHeader } from "../../components/PageHeader";
 import { SegmentedControl } from "../../components/SegmentedControl";
 import { ErrorState } from "../../components/Error";
@@ -16,23 +16,43 @@ import {
 	alarmLabel,
 	authLabel,
 	connTypeLabel,
+	decisionsNotice,
+	directionLabel,
+	fileName,
+	formatBytes,
 	formatDuration,
-	isMachineOnline,
+	groupDecisions,
+	isRealBlock,
 	isStaleOpen,
+	kindLabel,
+	machineDisplayName,
 	machineLabel,
+	machineSignal,
 	peerLabel,
+	portaoSummary,
+	reasonLabel,
 	sessionDurationMs,
 	SESSION_STATUSES,
 	STATUS_HINT,
 	STATUS_LABEL,
+	verdictHint,
+	verdictLabel,
+	VERDICT_HINT,
+	visibleVerdicts,
+	type DecisionGroup,
+	type DecisionsResponse,
+	type DecisionVerdict,
+	type FilesResponse,
 	type RemoteAlarm,
+	type RemoteFileTransfer,
 	type RemoteMachine,
 	type RemoteSession,
+	type SessionDecision,
 	type SessionStatus,
 	type SessionsResponse,
 } from "./rustdesk";
 
-type Tab = "sessions" | "alarms" | "machines";
+type Tab = "sessions" | "alarms" | "decisions" | "files" | "machines";
 
 const PERIODS: ReadonlyArray<{ value: string; label: string }> = [
 	{ value: "1", label: "24 h" },
@@ -90,14 +110,38 @@ function chipStyle(active: boolean): React.CSSProperties {
 	};
 }
 
+const SESSIONS_SETUP = "No servidor: aplicar a migração 022, preencher RUSTDESK_SSH_* no api/.env e reiniciar o LogDashSyslog.";
+const DECISIONS_SETUP = "No servidor: aplicar a migração 024, preencher PORTAO_API_KEY no api/.env e reiniciar o LogDashSyslog.";
+
 /** Mensagem quando as tabelas/coletor ainda não existem no servidor. */
-function SetupHint({ error, onRetry }: { error: string; onRetry: () => void }) {
+function SetupHint({ error, onRetry, setup = SESSIONS_SETUP }: { error: string; onRetry: () => void; setup?: string }) {
+	return <ErrorState title="Sem dados do RustDesk" message={`${error}. ${setup}`} onRetry={onRetry} />;
+}
+
+/** "Seria barrado" é aviso (amarelo), não bloqueio: só "Barrado" usa a cor de erro. */
+function verdictColor(verdict: string): string {
+	if (verdict === "BARRADO") return "var(--destructive)";
+	if (verdict === "BARRARIA") return "var(--chart-4)";
+	return "var(--muted-foreground)";
+}
+
+function verdictTextColor(verdict: string): string {
+	if (verdict === "BARRADO") return "var(--destructive-text)";
+	if (verdict === "BARRARIA") return "var(--warning-text)";
+	return "var(--foreground)";
+}
+
+/** Decisão do hbbs embaixo da sessão: ocupa da 2ª coluna até o fim (no celular, vira mais uma linha). */
+function SessionDecisionLine({ d }: { d: SessionDecision }) {
 	return (
-		<ErrorState
-			title="Sem dados do RustDesk"
-			message={`${error}. No servidor: aplicar a migração 022, preencher RUSTDESK_SSH_* no api/.env e reiniciar o LogDashSyslog.`}
-			onRetry={onRetry}
-		/>
+		<span style={{ gridColumn: "2 / -1", fontSize: 12, ...muted, minWidth: 0 }}>
+			Decisão do hbbs:{" "}
+			<span title={verdictHint(d.verdict)} style={{ fontWeight: 700, color: verdictTextColor(d.verdict) }}>
+				{verdictLabel(d.verdict)}
+			</span>
+			{d.reason ? ` · ${reasonLabel(d.reason)}` : ""}
+			{d.person ? ` · pedido por ${d.person}` : ""}
+		</span>
 	);
 }
 
@@ -141,6 +185,7 @@ function SessionRow({ s, now, isMobile }: { s: RemoteSession; now: Date; isMobil
 			<span title={statusTitle} style={{ fontWeight: 700, color: STATUS_TEXT[s.status] }}>
 				{stale ? "Sem encerramento" : STATUS_LABEL[s.status]}
 			</span>
+			{s.decision ? <SessionDecisionLine d={s.decision} /> : null}
 		</div>
 	);
 }
@@ -247,6 +292,289 @@ function AlarmsTab({ includeTest }: { includeTest: boolean }) {
 	);
 }
 
+/** O motivo vem logo depois do horário: parte dos motivos depende da época (ex.: máquina catalogada depois). */
+const DECISION_COLUMNS = "150px minmax(200px, 1.4fr) minmax(140px, 1fr) minmax(150px, 1fr) 150px";
+
+function DecisionRow({ g, isMobile }: { g: DecisionGroup; isMobile: boolean }) {
+	const kinds = g.kinds.map(kindLabel).join(" + ") || "—";
+	return (
+		<div
+			style={{
+				display: isMobile ? "flex" : "grid",
+				flexDirection: "column",
+				gridTemplateColumns: DECISION_COLUMNS,
+				gap: isMobile ? 2 : 12,
+				alignItems: isMobile ? "flex-start" : "center",
+				padding: "10px 16px",
+				borderBottom: "1px solid var(--border)",
+				borderLeft: `3px solid ${verdictColor(g.verdict)}`,
+				fontSize: 13,
+			}}
+		>
+			<span style={{ fontVariantNumeric: "tabular-nums" }}>{formatEventTime(g.decided_at)}</span>
+			<span style={{ minWidth: 0 }}>
+				<span title={verdictHint(g.verdict)} style={{ fontWeight: 700, color: verdictTextColor(g.verdict) }}>
+					{verdictLabel(g.verdict)}
+				</span>
+				{g.reasons.length > 0 ? (
+					g.reasons.map((r) => (
+						<div key={r} style={{ fontSize: 12, ...muted }}>
+							{reasonLabel(r)}
+						</div>
+					))
+				) : (
+					<div style={{ fontSize: 12, ...muted }}>sem motivo informado</div>
+				)}
+			</span>
+			<span style={{ minWidth: 0 }}>
+				{isMobile && <span style={muted}>em </span>}
+				<span style={{ fontWeight: 600 }}>{machineLabel(g)}</span>
+				{g.machine_is_test && <span style={{ fontSize: 11, ...muted }}> · teste</span>}
+				<div style={{ fontSize: 11, ...muted, fontFamily: "monospace" }}>{g.machine_id ?? "—"}</div>
+			</span>
+			<span style={{ minWidth: 0 }} title="IP público de quem pediu a conexão (não o da máquina de destino)">
+				{isMobile && <span style={muted}>de </span>}
+				{g.person ? (
+					<>
+						<span style={{ fontWeight: 600 }}>{g.person}</span>
+						<div style={{ fontSize: 11, ...muted, fontFamily: "monospace" }}>{g.origin_ip ?? "IP não informado"}</div>
+					</>
+				) : (
+					<>
+						<span style={{ fontFamily: "monospace" }}>{g.origin_ip ?? "IP não informado"}</span>
+						<div style={{ fontSize: 11, ...muted }}>pessoa não identificada</div>
+					</>
+				)}
+			</span>
+			<span>
+				<span title={g.rows.length > 1 ? `${g.rows.length} registros nesta tentativa` : undefined}>
+					{kinds}
+					{g.rows.length > 1 && <span style={{ fontSize: 11, ...muted }}> · ×{g.rows.length}</span>}
+				</span>
+				{g.session ? (
+					<div style={{ fontSize: 11, ...muted }} title={`Conexão aberta em ${formatEventTime(g.session.started_at)}`}>
+						Sessão: {STATUS_LABEL[g.session.status]}
+					</div>
+				) : isRealBlock(g) ? (
+					// Fase 2: Barrado sem conn_open depois é o bloqueio de verdade. Na fase 1 a falta de
+					// sessão não prova nada (rede local, relé, máquina sem auditoria), então não aparece.
+					<div style={{ fontSize: 11, fontWeight: 700, color: "var(--destructive-text)" }}>Sem sessão</div>
+				) : null}
+			</span>
+		</div>
+	);
+}
+
+function DecisionsTab({ isMobile, includeTest }: { isMobile: boolean; includeTest: boolean }) {
+	const [days, setDays] = useState("7");
+	const [verdict, setVerdict] = useState<DecisionVerdict | "">("");
+	const params = new URLSearchParams({ days });
+	if (verdict) params.set("verdict", verdict);
+	if (includeTest) params.set("include_test", "1");
+	const { data, error, loading, reload } = useNetworkPolling<DecisionsResponse>(
+		`/api/rustdesk/decisions?${params.toString()}`,
+		"Erro ao buscar as decisões",
+	);
+	const groups = useMemo(() => (data ? groupDecisions(data.decisions) : []), [data]);
+	const total = data ? Object.values(data.counts).reduce((sum, n) => sum + n, 0) : 0;
+	// A contagem não usa o filtro de veredito: vale para o período inteiro.
+	const notice = decisionsNotice((data?.counts.BARRADO ?? 0) > 0);
+	const chips = visibleVerdicts(data?.counts, verdict);
+
+	return (
+		<>
+			<div
+				role="note"
+				style={{
+					display: "flex",
+					gap: 10,
+					alignItems: "flex-start",
+					padding: "10px 14px",
+					borderRadius: 8,
+					border: "1px solid var(--chart-4)",
+					backgroundColor: "color-mix(in oklch, var(--chart-4) 12%, transparent)",
+					fontSize: 12,
+					flexShrink: 0,
+				}}
+			>
+				<Eye size={16} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1, color: "var(--warning-text)" }} />
+				<div>
+					<div style={{ fontWeight: 700, color: "var(--warning-text)" }}>{notice.title}</div>
+					<div style={{ color: "var(--foreground)" }}>{notice.body}</div>
+				</div>
+			</div>
+
+			<div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", flexShrink: 0 }}>
+				<SegmentedControl label="Período" options={PERIODS} value={days} onChange={setDays} />
+				<div role="group" aria-label="Veredito" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+					<button type="button" className="ld-chip" aria-pressed={verdict === ""} onClick={() => setVerdict("")} style={chipStyle(verdict === "")}>
+						Todas{data ? ` (${total})` : ""}
+					</button>
+					{chips.map((v) => (
+						<button
+							key={v}
+							type="button"
+							className="ld-chip"
+							aria-pressed={verdict === v}
+							title={VERDICT_HINT[v]}
+							onClick={() => setVerdict(v)}
+							style={chipStyle(verdict === v)}
+						>
+							{verdictLabel(v)}
+							{data ? ` (${data.counts[v] ?? 0})` : ""}
+						</button>
+					))}
+				</div>
+			</div>
+
+			{error && !data ? (
+				<SetupHint error={error} onRetry={reload} setup={DECISIONS_SETUP} />
+			) : !data ? (
+				<p style={muted}>{loading ? "Carregando…" : ""}</p>
+			) : groups.length === 0 ? (
+				<div style={{ ...cardStyle, padding: 24, textAlign: "center", ...muted }}>
+					Nenhuma decisão {verdict ? `"${verdictLabel(verdict)}" ` : ""}no período.
+				</div>
+			) : (
+				<div style={cardStyle}>
+					{!isMobile && (
+						<div style={{ display: "grid", gridTemplateColumns: DECISION_COLUMNS, gap: 12, padding: "10px 16px", borderBottom: "1px solid var(--border)", borderLeft: "3px solid transparent" }}>
+							{["Quando", "Decisão e motivo", "Máquina de destino", "Quem pediu", "Conexão"].map((h) => (
+								<span key={h} style={headerCell}>
+									{h}
+								</span>
+							))}
+						</div>
+					)}
+					{groups.map((g) => (
+						<DecisionRow key={g.key} g={g} isMobile={isMobile} />
+					))}
+					{data.truncated && (
+						<div style={{ padding: "8px 16px", fontSize: 12, ...muted }}>Mostrando as 1.000 mais recentes. Diminua o período.</div>
+					)}
+				</div>
+			)}
+		</>
+	);
+}
+
+const FILE_COLUMNS = "150px minmax(140px, 1fr) minmax(190px, 1.2fr) minmax(150px, 1fr) 150px";
+
+function FileRow({ f, isMobile }: { f: RemoteFileTransfer; isMobile: boolean }) {
+	const [open, setOpen] = useState(false);
+	const Icon = f.direction === "in" ? ArrowDownToLine : f.direction === "out" ? ArrowUpFromLine : FileText;
+	return (
+		<div style={{ borderBottom: "1px solid var(--border)", borderLeft: `3px solid ${f.direction === "out" ? "var(--chart-4)" : "var(--border)"}` }}>
+			<div
+				style={{
+					display: isMobile ? "flex" : "grid",
+					flexDirection: "column",
+					gridTemplateColumns: FILE_COLUMNS,
+					gap: isMobile ? 2 : 12,
+					alignItems: isMobile ? "flex-start" : "center",
+					padding: "10px 16px",
+					fontSize: 13,
+				}}
+			>
+				<span style={{ fontVariantNumeric: "tabular-nums" }}>{formatEventTime(f.received_at)}</span>
+				<span style={{ minWidth: 0 }}>
+					{isMobile && <span style={muted}>em </span>}
+					<span style={{ fontWeight: 600 }}>{machineLabel(f)}</span>
+					{f.machine_is_test && <span style={{ fontSize: 11, ...muted }}> · teste</span>}
+					<div style={{ fontSize: 11, ...muted, fontFamily: "monospace" }}>{f.machine_id ?? "—"}</div>
+				</span>
+				<span style={{ display: "inline-flex", gap: 8, alignItems: "center", minWidth: 0 }}>
+					<Icon size={16} aria-hidden="true" style={{ flexShrink: 0, color: f.direction === "out" ? "var(--warning-text)" : "var(--muted-foreground)" }} />
+					<span>
+						<span style={{ fontWeight: 600 }}>{directionLabel(f.direction)}</span>
+						<div style={{ fontSize: 12, ...muted }}>
+							{plural(f.count, "arquivo", "arquivos")} · {formatBytes(f.total_bytes)}
+						</div>
+					</span>
+				</span>
+				<span style={{ minWidth: 0 }} title={f.peer_id ? `ID RustDesk ${f.peer_id}` : undefined}>
+					{isMobile && <span style={muted}>por </span>}
+					<span style={{ fontWeight: 600 }}>{f.peer_name ?? f.peer_id ?? "desconhecido"}</span>
+					<div style={{ fontSize: 11, ...muted, fontFamily: "monospace" }}>{f.peer_ip ?? "IP não informado"}</div>
+				</span>
+				<span>
+					{f.items.length > 0 && (
+						<button
+							type="button"
+							aria-expanded={open}
+							onClick={() => setOpen((v) => !v)}
+							style={{ ...btnSecondary, fontSize: 12, padding: "4px 10px" }}
+						>
+							{open ? "Ocultar arquivos" : "Ver arquivos"}
+						</button>
+					)}
+				</span>
+			</div>
+			{open && (
+				<ul style={{ listStyle: "none", margin: 0, padding: "0 16px 10px", display: "flex", flexDirection: "column", gap: 4 }}>
+					{f.items.map((item, i) => (
+						<li key={`${item.path}-${i}`} style={{ display: "flex", gap: 12, fontSize: 12, minWidth: 0 }}>
+							<span style={{ fontVariantNumeric: "tabular-nums", ...muted, flexShrink: 0, width: 70, textAlign: "right" }}>{formatBytes(item.bytes)}</span>
+							<span style={{ minWidth: 0, overflowWrap: "anywhere" }} title={item.path}>
+								<span style={{ fontWeight: 600 }}>{fileName(item.path) || "(sem nome)"}</span>
+								<div style={{ fontSize: 11, ...muted, fontFamily: "monospace" }}>{item.path}</div>
+							</span>
+						</li>
+					))}
+				</ul>
+			)}
+		</div>
+	);
+}
+
+function FilesTab({ isMobile, includeTest }: { isMobile: boolean; includeTest: boolean }) {
+	const [days, setDays] = useState("7");
+	const params = new URLSearchParams({ days });
+	if (includeTest) params.set("include_test", "1");
+	const { data, error, loading, reload } = useNetworkPolling<FilesResponse>(
+		`/api/rustdesk/files?${params.toString()}`,
+		"Erro ao buscar as transferências de arquivo",
+	);
+	return (
+		<>
+			<div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", flexShrink: 0 }}>
+				<SegmentedControl label="Período" options={PERIODS} value={days} onChange={setDays} />
+				<span style={{ fontSize: 12, ...muted }}>Os caminhos podem ter nomes de clientes e projetos: ficam recolhidos.</span>
+			</div>
+			{error && !data ? (
+				<SetupHint error={error} onRetry={reload} />
+			) : !data ? (
+				<p style={muted}>{loading ? "Carregando…" : ""}</p>
+			) : data.files.length === 0 ? (
+				<div style={{ ...cardStyle, padding: 24, textAlign: "center", ...muted }}>Nenhuma transferência de arquivo no período.</div>
+			) : (
+				<div style={cardStyle}>
+					{!isMobile && (
+						<div style={{ display: "grid", gridTemplateColumns: FILE_COLUMNS, gap: 12, padding: "10px 16px", borderBottom: "1px solid var(--border)", borderLeft: "3px solid transparent" }}>
+							{["Quando", "Máquina acessada", "Sentido", "Quem transferiu", ""].map((h) => (
+								<span key={h || "acao"} style={headerCell}>
+									{h}
+								</span>
+							))}
+						</div>
+					)}
+					{data.files.map((f, i) => (
+						<FileRow key={`${f.received_at}-${f.conn_id ?? "x"}-${i}`} f={f} isMobile={isMobile} />
+					))}
+					{data.truncated && <div style={{ padding: "8px 16px", fontSize: 12, ...muted }}>Mostrando as 500 mais recentes. Diminua o período.</div>}
+				</div>
+			)}
+		</>
+	);
+}
+
+/** Máquina sem nenhum sysinfo: o LogDash não sabe usuário, sistema nem sinal (não é "ninguém logado"). */
+const NO_STATE_HINT =
+	"Nem o receptor antigo nem o Portão informaram o estado desta máquina (o relato ao Portão não é sinal de online).";
+
+/** O heartbeat do Portão não tem autenticação: "online" é informação de auditoria, não identidade. */
+const PORTAO_SIGNAL_HINT = "contato com o Portão (heartbeat sem autenticação: informação de auditoria, não prova de identidade)";
+
 function MachinesTab({ isMobile }: { isMobile: boolean }) {
 	const { data, error, reload } = useNetworkPolling<{ machines: RemoteMachine[] }>(
 		"/api/rustdesk/machines",
@@ -292,7 +620,10 @@ function MachinesTab({ isMobile }: { isMobile: boolean }) {
 					</div>
 				)}
 				{data.machines.map((m) => {
-					const online = isMachineOnline(m, now);
+					const signal = machineSignal(m, now);
+					const online = signal?.online ?? false;
+					const os = m.os ?? m.portao_os ?? null;
+					const version = m.version ?? m.portao_version ?? null;
 					return (
 						<div
 							key={m.machine_id}
@@ -311,20 +642,42 @@ function MachinesTab({ isMobile }: { isMobile: boolean }) {
 							<span style={{ display: "inline-flex", gap: 8, alignItems: "center", minWidth: 0 }}>
 								<span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 999, flexShrink: 0, backgroundColor: online ? "var(--primary)" : "var(--muted-foreground)" }} />
 								<span style={{ minWidth: 0 }}>
-									<span style={{ fontWeight: 600 }}>{m.hostname ?? m.machine_id}</span>
+									<span style={{ fontWeight: 600 }}>{machineDisplayName(m)}</span>
 									{m.is_test && <span style={{ fontSize: 11, ...muted }}> · teste</span>}
 									<div style={{ fontSize: 11, ...muted, fontFamily: "monospace" }}>{m.machine_id}</div>
+									{portaoSummary(m) && <div style={{ fontSize: 11, ...muted }} title="Catálogo do Portão">{portaoSummary(m)}</div>}
 								</span>
 							</span>
 							<span>
-								{m.username ?? <span style={muted}>ninguém logado{m.last_username ? ` (último: ${m.last_username})` : ""}</span>}
+								{!m.last_sysinfo_at ? (
+									m.portao_windows_user ? (
+										<span
+											style={muted}
+											title={`Último relato ao Portão${m.portao_reported_at ? ` em ${formatEventTime(m.portao_reported_at)}` : ""}: pode estar desatualizado.`}
+										>
+											{m.portao_windows_user} (relatado ao Portão)
+										</span>
+									) : (
+										<span style={muted} title={NO_STATE_HINT}>
+											—
+										</span>
+									)
+								) : (
+									(m.username ?? <span style={muted}>ninguém logado{m.last_username ? ` (último: ${m.last_username})` : ""}</span>)
+								)}
 							</span>
-							<span style={{ fontSize: 12, ...muted }}>
-								{m.os ?? "—"}
-								{m.version ? ` · RustDesk ${m.version}` : ""}
+							<span
+								style={{ fontSize: 12, ...muted }}
+								title={[m.memory ?? m.portao_memory, m.portao_cpu].filter(Boolean).join(" · ") || undefined}
+							>
+								{os ?? "—"}
+								{version ? ` · RustDesk ${version}` : ""}
 							</span>
-							<span title={m.last_sysinfo_at ? formatEventTime(m.last_sysinfo_at) : undefined} style={{ color: online ? "var(--foreground)" : "var(--muted-foreground)" }}>
-								{m.last_sysinfo_at ? (online ? "online" : formatSince(m.last_sysinfo_at, now)) : "sem sinal"}
+							<span
+								title={signal ? `${formatEventTime(signal.at)} · ${signal.source === "portao" ? PORTAO_SIGNAL_HINT : "sysinfo do receptor antigo"}` : NO_STATE_HINT}
+								style={{ color: online ? "var(--foreground)" : "var(--muted-foreground)" }}
+							>
+								{signal ? (online ? "online" : formatSince(signal.at, now)) : "desconhecido"}
 							</span>
 							<span style={{ fontVariantNumeric: "tabular-nums" }}>
 								{m.sessions_30d}
@@ -350,10 +703,13 @@ function MachinesTab({ isMobile }: { isMobile: boolean }) {
 /// <summary>
 /// "Acesso remoto": auditoria do RustDesk auto-hospedado da Optare. O VPS registra os
 /// avisos das máquinas; o coletor do LogDash (thread no LogDashSyslog) lê por SFTP a
-/// cada 5 min e monta uma linha por conexão. Três abas:
+/// cada 5 min e monta uma linha por conexão. Cinco abas:
 ///  - Sessões: quem acessou qual máquina, de onde, quando, quanto tempo e como entrou;
 ///  - Alarmes: senha errada repetida (força bruta), o único sinal que o RustDesk avisa;
-///  - Máquinas: estado de cada uma e a marcação de "teste" (some das outras abas).
+///  - Decisões: o que o hbbs (via Portão Optare) permitiria ou barraria; fase 1 = só observação.
+///    A decisão também aparece embaixo da sessão que ela gerou (casamento feito na API);
+///  - Arquivos: transferências (saiu/entrou, quantos, tamanho, quem), caminhos recolhidos;
+///  - Máquinas: sysinfo do receptor antigo + catálogo do Portão, e a marcação de "teste".
 /// As regras de exibição ficam em `rustdesk.ts`.
 /// </summary>
 export function RemoteAccessPage({ isMobile }: SharedPageProps) {
@@ -364,6 +720,8 @@ export function RemoteAccessPage({ isMobile }: SharedPageProps) {
 		() => [
 			{ value: "sessions" as Tab, label: "Sessões" },
 			{ value: "alarms" as Tab, label: "Alarmes" },
+			{ value: "decisions" as Tab, label: "Decisões" },
+			{ value: "files" as Tab, label: "Arquivos" },
 			{ value: "machines" as Tab, label: "Máquinas" },
 		],
 		[],
@@ -408,6 +766,8 @@ export function RemoteAccessPage({ isMobile }: SharedPageProps) {
 				<div key={reloadKey} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
 					{tab === "sessions" && <SessionsTab isMobile={isMobile} includeTest={includeTest} />}
 					{tab === "alarms" && <AlarmsTab includeTest={includeTest} />}
+					{tab === "decisions" && <DecisionsTab isMobile={isMobile} includeTest={includeTest} />}
+					{tab === "files" && <FilesTab isMobile={isMobile} includeTest={includeTest} />}
 					{tab === "machines" && <MachinesTab isMobile={isMobile} />}
 				</div>
 

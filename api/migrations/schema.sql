@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict ckrrZ4WQcTmKhegeyz2joiv7LKod0aqXXQ1RbpyCF2CGQhgR13OX82Fd8BDqOW0
+\restrict H1ZmsH91ciz8b1pMX196NdVbISeCyb5JPFMVp3mLgADc43qaLjXAC1bSU6NqmDM
 
 -- Dumped from database version 13.23
 -- Dumped by pg_dump version 18.6
@@ -106,8 +106,10 @@ CREATE TABLE optsislog.app_logs (
     ocorrido_em timestamp with time zone NOT NULL,
     coletado_em timestamp with time zone DEFAULT now() NOT NULL,
     programa text,
+    source_key text,
     CONSTRAINT app_logs_tipo_check CHECK (((tipo)::text = ANY ((ARRAY['debug'::character varying, 'info'::character varying, 'aviso'::character varying, 'erro'::character varying])::text[])))
 );
+ALTER TABLE ONLY optsislog.app_logs ALTER COLUMN source_key SET (pg_attver=37005567755080);
 
 
 ALTER TABLE optsislog.app_logs OWNER TO optare3;
@@ -153,6 +155,22 @@ ALTER TABLE ONLY optsislog.app_programs ALTER COLUMN first_seen_at SET (pg_attve
 
 
 ALTER TABLE optsislog.app_programs OWNER TO optare3;
+
+--
+-- Name: integration_cursors; Type: TABLE; Schema: optsislog; Owner: optare3
+--
+
+CREATE TABLE optsislog.integration_cursors (
+    source text NOT NULL,
+    last_id bigint DEFAULT 0 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+ALTER TABLE ONLY optsislog.integration_cursors ALTER COLUMN source SET (pg_attver=37005567608048);
+ALTER TABLE ONLY optsislog.integration_cursors ALTER COLUMN last_id SET (pg_attver=37005567608048);
+ALTER TABLE ONLY optsislog.integration_cursors ALTER COLUMN updated_at SET (pg_attver=37005567608048);
+
+
+ALTER TABLE optsislog.integration_cursors OWNER TO optare3;
 
 --
 -- Name: marcadores_leitura; Type: TABLE; Schema: optsislog; Owner: optare3
@@ -564,6 +582,50 @@ ALTER TABLE ONLY optsislog.network_wan_samples ALTER COLUMN tx_bps SET (pg_attve
 ALTER TABLE optsislog.network_wan_samples OWNER TO optare3;
 
 --
+-- Name: portao_machines; Type: TABLE; Schema: optsislog; Owner: optare3
+--
+
+CREATE TABLE optsislog.portao_machines (
+    machine_id text NOT NULL,
+    kind text,
+    name text,
+    computer text,
+    windows_user text,
+    ip text,
+    first_seen_at timestamp with time zone,
+    reported_at timestamp with time zone,
+    disciplines text[] DEFAULT '{}'::text[] NOT NULL,
+    open_connections integer DEFAULT 0 NOT NULL,
+    person text,
+    snapshot_at timestamp with time zone NOT NULL,
+    last_contact_at timestamp with time zone,
+    os text,
+    version text,
+    memory text,
+    cpu text
+);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN machine_id SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN kind SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN name SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN computer SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN windows_user SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN ip SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN first_seen_at SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN reported_at SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN disciplines SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN open_connections SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN person SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN snapshot_at SET (pg_attver=37006727792744);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN last_contact_at SET (pg_attver=37006727917648);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN os SET (pg_attver=37006727918096);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN version SET (pg_attver=37006727918528);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN memory SET (pg_attver=37006727918968);
+ALTER TABLE ONLY optsislog.portao_machines ALTER COLUMN cpu SET (pg_attver=37006727919408);
+
+
+ALTER TABLE optsislog.portao_machines OWNER TO optare3;
+
+--
 -- Name: problemas_servidor; Type: TABLE; Schema: optsislog; Owner: optare3
 --
 
@@ -720,6 +782,40 @@ ALTER TABLE ONLY optsislog.rustdesk_audit_raw ALTER COLUMN collected_at SET (pg_
 
 
 ALTER TABLE optsislog.rustdesk_audit_raw OWNER TO optare3;
+
+--
+-- Name: rustdesk_decisions; Type: TABLE; Schema: optsislog; Owner: optare3
+--
+
+CREATE TABLE optsislog.rustdesk_decisions (
+    portao_id bigint NOT NULL,
+    decided_at timestamp with time zone NOT NULL,
+    verdict text NOT NULL,
+    blocked boolean DEFAULT false NOT NULL,
+    kind text,
+    machine_id text,
+    machine_name text,
+    origin text,
+    origin_ip text,
+    person text,
+    reason text,
+    collected_at timestamp with time zone DEFAULT now() NOT NULL
+);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN portao_id SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN decided_at SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN verdict SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN blocked SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN kind SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN machine_id SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN machine_name SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN origin SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN origin_ip SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN person SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN reason SET (pg_attver=37006294922808);
+ALTER TABLE ONLY optsislog.rustdesk_decisions ALTER COLUMN collected_at SET (pg_attver=37006294922808);
+
+
+ALTER TABLE optsislog.rustdesk_decisions OWNER TO optare3;
 
 --
 -- Name: rustdesk_file_state; Type: TABLE; Schema: optsislog; Owner: optare3
@@ -1107,6 +1203,14 @@ ALTER TABLE ONLY optsislog.app_programs
 
 
 --
+-- Name: integration_cursors integration_cursors_pkey; Type: CONSTRAINT; Schema: optsislog; Owner: optare3
+--
+
+ALTER TABLE ONLY optsislog.integration_cursors
+    ADD CONSTRAINT integration_cursors_pkey PRIMARY KEY (source);
+
+
+--
 -- Name: marcadores_leitura marcadores_leitura_pkey; Type: CONSTRAINT; Schema: optsislog; Owner: optare3
 --
 
@@ -1203,6 +1307,14 @@ ALTER TABLE ONLY optsislog.network_wan_samples
 
 
 --
+-- Name: portao_machines portao_machines_pkey; Type: CONSTRAINT; Schema: optsislog; Owner: optare3
+--
+
+ALTER TABLE ONLY optsislog.portao_machines
+    ADD CONSTRAINT portao_machines_pkey PRIMARY KEY (machine_id);
+
+
+--
 -- Name: problemas_servidor problemas_servidor_pkey; Type: CONSTRAINT; Schema: optsislog; Owner: optare3
 --
 
@@ -1240,6 +1352,14 @@ ALTER TABLE ONLY optsislog.refresh_tokens
 
 ALTER TABLE ONLY optsislog.rustdesk_audit_raw
     ADD CONSTRAINT rustdesk_audit_raw_pkey PRIMARY KEY (line_hash);
+
+
+--
+-- Name: rustdesk_decisions rustdesk_decisions_pkey; Type: CONSTRAINT; Schema: optsislog; Owner: optare3
+--
+
+ALTER TABLE ONLY optsislog.rustdesk_decisions
+    ADD CONSTRAINT rustdesk_decisions_pkey PRIMARY KEY (portao_id);
 
 
 --
@@ -1418,6 +1538,20 @@ CREATE INDEX idx_process_logs_source_name ON optsislog.process_logs USING btree 
 
 
 --
+-- Name: idx_rustdesk_decisions_at; Type: INDEX; Schema: optsislog; Owner: optare3
+--
+
+CREATE INDEX idx_rustdesk_decisions_at ON optsislog.rustdesk_decisions USING btree (decided_at DESC);
+
+
+--
+-- Name: idx_rustdesk_decisions_machine; Type: INDEX; Schema: optsislog; Owner: optare3
+--
+
+CREATE INDEX idx_rustdesk_decisions_machine ON optsislog.rustdesk_decisions USING btree (machine_id, decided_at DESC);
+
+
+--
 -- Name: idx_rustdesk_raw_machine; Type: INDEX; Schema: optsislog; Owner: optare3
 --
 
@@ -1502,6 +1636,13 @@ CREATE UNIQUE INDEX uq_network_client_sessions_open ON optsislog.network_client_
 
 
 --
+-- Name: ux_app_logs_source_key; Type: INDEX; Schema: optsislog; Owner: optare3
+--
+
+CREATE UNIQUE INDEX ux_app_logs_source_key ON optsislog.app_logs USING btree (source_key);
+
+
+--
 -- Name: ux_windows_event_logs_registro; Type: INDEX; Schema: optsislog; Owner: optare3
 --
 
@@ -1557,5 +1698,5 @@ ALTER TABLE ONLY optsislog.tokens_renovacao
 -- PostgreSQL database dump complete
 --
 
-\unrestrict ckrrZ4WQcTmKhegeyz2joiv7LKod0aqXXQ1RbpyCF2CGQhgR13OX82Fd8BDqOW0
+\unrestrict H1ZmsH91ciz8b1pMX196NdVbISeCyb5JPFMVp3mLgADc43qaLjXAC1bSU6NqmDM
 

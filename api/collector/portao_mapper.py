@@ -20,9 +20,15 @@ from typing import Any, Mapping, Optional
 from .rustdesk_audit import AuditEvent, parse_line
 
 #: Nome do programa nos Logs Gerais (app_logs.programa).
+#: session_id e unsigned de 64 bits (ate ~1.8e19) e a coluna e numeric(20): acima disso o INSERT
+#: falharia e, como o cursor so avanca junto com a gravacao, TRAVARIA o ciclo para sempre.
+SESSION_ID_LIMIT = 10**20
 PROGRAM_NAME = "Portão"
 LOG_SOURCE = "portao-logs"
 AVISOS_SOURCE = "portao:avisos"
+DECISIONS_SOURCE = "portao-decisoes"
+#: rustdesk_decisions.reason: texto livre do Portao, com teto.
+REASON_MAX = 500
 #: app_logs.classe e VARCHAR(100).
 CLASS_MAX = 100
 
@@ -169,9 +175,133 @@ def map_aviso(item: Mapping[str, Any]) -> Optional[AuditEvent]:
     parsed = parse_line(raw)
     if not isinstance(parsed, AuditEvent):
         return None
+    if parsed.session_id is not None and not 0 <= parsed.session_id < SESSION_ID_LIMIT:
+        parsed = replace(parsed, session_id=None)
     extra = {
         "id": portao_id,
         "maquina": item.get("maquina"),
         "pessoa": item.get("pessoa"),
     }
     return replace(parsed, body={**parsed.body, "portao": extra})
+
+
+@dataclass(frozen=True, slots=True)
+class PortaoDecision:
+    """Decisao do hbbs sobre uma tentativa de conexao (vai para rustdesk_decisions)."""
+
+    portao_id: int
+    decided_at: datetime
+    #: PERMITIDO | BARRARIA | BARRADO (outro valor passa como veio, em maiusculas).
+    verdict: str
+    blocked: bool
+    #: punch (direta) | relay (pelo rele) | None
+    kind: Optional[str]
+    machine_id: Optional[str]
+    machine_name: Optional[str]
+    #: ip:porta como veio, e so o IP (para agrupar).
+    origin: Optional[str]
+    origin_ip: Optional[str]
+    person: Optional[str]
+    reason: Optional[str]
+
+
+def split_origin_ip(origin: Optional[str]) -> Optional[str]:
+    """"187.39.119.215:51234" -> "187.39.119.215". Sem porta ou IPv6 puro: devolve como veio."""
+    if not origin:
+        return None
+    text = origin.strip()
+    if text.startswith("["):  # [::1]:123
+        end = text.find("]")
+        return text[1:end] if end > 0 else text
+    head, sep, tail = text.rpartition(":")
+    if sep and tail.isdigit() and ":" not in head:
+        return head
+    return text
+
+
+def _text(value: Any, limit: Optional[int] = None) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    return text[:limit] if limit else text
+
+
+def map_decision(item: Mapping[str, Any]) -> Optional[PortaoDecision]:
+    """Item de /decisoes -> PortaoDecision. None se faltar id, data ou veredito."""
+    portao_id = _int(item.get("id"))
+    decided_at = parse_utc(item.get("quando"))
+    verdict = _text(item.get("veredito"))
+    if portao_id is None or decided_at is None or verdict is None:
+        return None
+    origin = _text(item.get("origem"))
+    machine_id = _text(item.get("maquinaId"))
+    return PortaoDecision(
+        portao_id=portao_id,
+        decided_at=decided_at,
+        verdict=verdict.upper(),
+        blocked=item.get("bloqueado") is True,
+        kind=(_text(item.get("tipo")) or "").lower() or None,
+        machine_id=machine_id,
+        # Sem nome no catalogo o Portao manda o proprio ID; sem nada, cai no ID.
+        machine_name=_text(item.get("maquina")) or machine_id,
+        origin=origin,
+        origin_ip=split_origin_ip(origin),
+        person=_text(item.get("pessoa")),
+        reason=_text(item.get("motivo"), REASON_MAX),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PortaoMachine:
+    """Uma maquina do retrato /maquinas (vai para portao_machines)."""
+
+    machine_id: str
+    #: catalogada | dispositivo | vista (valor novo passa como veio, em minusculas).
+    kind: Optional[str]
+    name: Optional[str]
+    computer: Optional[str]
+    windows_user: Optional[str]
+    ip: Optional[str]
+    first_seen_at: Optional[datetime]
+    #: relatoEm: ultimo sysinfo recebido pelo Portao. NAO e heartbeat.
+    reported_at: Optional[datetime]
+    disciplines: tuple[str, ...]
+    open_connections: int
+    person: Optional[str]
+    #: ultimoContatoEm: heartbeat ou relato, o mais recente (ate ~35 s atrasado). Sem autenticacao.
+    last_contact_at: Optional[datetime] = None
+    os: Optional[str] = None
+    version: Optional[str] = None
+    memory: Optional[str] = None
+    cpu: Optional[str] = None
+
+
+def map_machine(item: Mapping[str, Any]) -> Optional[PortaoMachine]:
+    """Item de /maquinas -> PortaoMachine. None sem `maquinaId`."""
+    machine_id = _text(item.get("maquinaId"))
+    if machine_id is None:
+        return None
+    raw_disciplines = item.get("disciplinas")
+    disciplines = (
+        tuple(t for t in (_text(d) for d in raw_disciplines) if t) if isinstance(raw_disciplines, list) else ()
+    )
+    return PortaoMachine(
+        machine_id=machine_id,
+        kind=(_text(item.get("tipo")) or "").lower() or None,
+        name=_text(item.get("nome")),
+        computer=_text(item.get("computador")),
+        windows_user=_text(item.get("usuarioWindows")),
+        ip=_text(item.get("ip")),
+        first_seen_at=parse_utc(item.get("primeiraVezEm")),
+        reported_at=parse_utc(item.get("relatoEm")),
+        disciplines=disciplines,
+        open_connections=max(_int(item.get("conexoesAbertas")) or 0, 0),
+        person=_text(item.get("pessoa")),
+        last_contact_at=parse_utc(item.get("ultimoContatoEm")),
+        os=_text(item.get("sistemaOperacional")),
+        version=_text(item.get("versaoRustDesk")),
+        memory=_text(item.get("memoria")),
+        cpu=_text(item.get("cpu")),
+    )
