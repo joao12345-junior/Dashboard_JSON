@@ -41,6 +41,7 @@ import { START_STATUS } from "./lib/Variables";
 import type { SiteData } from "./features/site/hooks/useSiteData";
 
 import { AppPreloader } from "./components/Loading";
+import { SessionUnavailable } from "./components/SessionUnavailable";
 import { Sidebar } from "./components/Sidebar";
 import { useWindowSize } from "./hooks/useWindowSize";
 
@@ -200,7 +201,8 @@ const INITIAL_APP_FILTERS: AppFilterState = {
 };
 
 function AppContent() {
-	const { isAuthenticated, isInitializing } = useAuth();
+	const { isAuthenticated, isInitializing, sessionCheckFailed, retrySessionCheck } =
+		useAuth();
 	const [page, setPage] = useState<Page>(readStoredPage);
 	const [toastMessage, setToastMessage] = useState<string | null>(null);
 	// Função estável: o Toast reinicia o timer de 4 s a cada mudança dela, e o App
@@ -309,6 +311,7 @@ function AppContent() {
 	}, [apiProgress.isLoading, apiProgress.isDone, apiProgress.loadedRecords]);
 
 	if (isInitializing) return <AppPreloader label="Verificando sessão…" />;
+	if (sessionCheckFailed) return <SessionUnavailable onRetry={retrySessionCheck} />;
 	if (!isAuthenticated) return <LoginPage />;
 
 	const sharedProps: SharedPageProps = {

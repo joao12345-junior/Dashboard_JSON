@@ -20,13 +20,17 @@ export function LoginPage() {
 		setIsLoading(true);
 		setError("");
 
-		const success = await login({
+		const result = await login({
 			username: username.trim(),
 			password: password.trim(),
 		});
 
-		if (!success) {
-			setError("Usuário ou senha inválidos.");
+		if (result !== "ok") {
+			setError(
+				result === "unavailable"
+					? "Servidor indisponível. Tente novamente em instantes."
+					: "Usuário ou senha inválidos.",
+			);
 			setIsLoading(false);
 		}
 	}, [username, password, login]);

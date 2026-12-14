@@ -16,10 +16,20 @@ type AuthCredentials = {
 	password: string;
 };
 
+/**
+ * Resultado do login. "unavailable" separa servidor fora do ar/lento (timeout,
+ * rede, 5xx) de credencial errada: sem isso a tela dizia "senha inválida"
+ * quando na verdade o servidor nao respondeu.
+ */
+export type LoginResult = "ok" | "invalid" | "unavailable";
+
 type AuthContextValue = {
 	isAuthenticated: boolean;
 	isInitializing: boolean;
-	login: (credentials: AuthCredentials) => Promise<boolean>;
+	/** true quando a verificação inicial da sessão falhou por servidor indisponível. */
+	sessionCheckFailed: boolean;
+	retrySessionCheck: () => void;
+	login: (credentials: AuthCredentials) => Promise<LoginResult>;
 	logout: () => Promise<void>;
 };
 
@@ -27,6 +37,21 @@ type AuthContextValue = {
 
 let accessToken: string | null = null;
 let onSessionExpired: (() => void) | null = null;
+
+/**
+ * Tempo maximo de espera por login/refresh. Sem limite, uma API que aceita a
+ * conexao e nao responde (banco travado, pool esgotado) deixava a tela em
+ * "Verificando sessão…" para sempre.
+ */
+const AUTH_TIMEOUT_MS = 10_000;
+
+/**
+ * Ultima chamada de login/refresh falhou por indisponibilidade (timeout, rede
+ * ou 5xx) e nao por recusa (401/400). Estado de modulo, como o accessToken:
+ * requestAccessToken continua devolvendo string | null para nao mudar o
+ * contrato do authorizedFetch.
+ */
+let lastRequestUnavailable = false;
 
 /**
  * Deduplicação de refresh concorrente.
@@ -61,7 +86,9 @@ async function requestAccessToken(
 			credentials: "include",
 			headers: credentials ? { "Content-Type": "application/json" } : undefined,
 			body: credentials ? JSON.stringify(credentials) : undefined,
+			signal: AbortSignal.timeout(AUTH_TIMEOUT_MS),
 		});
+		lastRequestUnavailable = response.status >= 500;
 
 		if (!response.ok) {
 			accessToken = null;
@@ -72,6 +99,8 @@ async function requestAccessToken(
 		accessToken = data.token;
 		return accessToken;
 	} catch {
+		// timeout (AbortError), falha de rede ou JSON invalido
+		lastRequestUnavailable = true;
 		accessToken = null;
 		return null;
 	}
@@ -127,6 +156,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
 	const [isAuthenticated, setIsAuthenticated] = useState(false);
 	const [isInitializing, setIsInitializing] = useState(true);
+	const [sessionCheckFailed, setSessionCheckFailed] = useState(false);
 
 	useEffect(() => {
 		onSessionExpired = () => setIsAuthenticated(false);
@@ -135,17 +165,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		};
 	}, []);
 
-	useEffect(() => {
+	const runSessionCheck = useCallback(() => {
 		refreshAccessToken()
-			.then((token) => setIsAuthenticated(token !== null))
+			.then((token) => {
+				setIsAuthenticated(token !== null);
+				setSessionCheckFailed(token === null && lastRequestUnavailable);
+			})
 			.finally(() => setIsInitializing(false));
 	}, []);
 
+	const retrySessionCheck = useCallback(() => {
+		setSessionCheckFailed(false);
+		setIsInitializing(true);
+		runSessionCheck();
+	}, [runSessionCheck]);
+
+	useEffect(() => {
+		runSessionCheck();
+	}, [runSessionCheck]);
+
 	const login = useCallback(
-		async (credentials: AuthCredentials): Promise<boolean> => {
+		async (credentials: AuthCredentials): Promise<LoginResult> => {
 			const token = await requestAccessToken(credentials);
 			setIsAuthenticated(token !== null);
-			return token !== null;
+			if (token !== null) return "ok";
+			return lastRequestUnavailable ? "unavailable" : "invalid";
 		},
 		[],
 	);
@@ -166,7 +210,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 	return (
 		<AuthContext.Provider
-			value={{ isAuthenticated, isInitializing, login, logout }}
+			value={{
+				isAuthenticated,
+				isInitializing,
+				sessionCheckFailed,
+				retrySessionCheck,
+				login,
+				logout,
+			}}
 		>
 			{children}
 		</AuthContext.Provider>

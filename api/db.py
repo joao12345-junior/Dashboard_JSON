@@ -24,7 +24,16 @@ pool = ThreadedConnectionPool(
     dbname=db_name,
     user=db_user,
     password=db_password,
-    sslmode=db_sslmode
+    sslmode=db_sslmode,
+    # Sem isso, psycopg2.connect pode ficar pendurado para sempre se o banco ou
+    # a rede nao responderem, e cada request preso ocupa uma thread do
+    # servidor. Os keepalives derrubam conexoes meio mortas do pool (o
+    # SELECT 1 de _is_connection_alive travaria nelas) em ~60 s.
+    connect_timeout=10,
+    keepalives=1,
+    keepalives_idle=30,
+    keepalives_interval=10,
+    keepalives_count=3,
 )
 
 def _is_connection_alive(conn: PgConnection) -> bool:
